@@ -1,7 +1,7 @@
 import {test, expect, type Page} from '@playwright/test';
 import {readFileSync} from 'node:fs';
 import {gunzipSync} from 'node:zlib';
-import trainManifest from '../public/trains/manifest.json';
+const trainManifest: {counts:{stations:number};operators:Array<{id:string;status:string;validFrom:string;validTo:string;edition:string}>}=JSON.parse(readFileSync('public/trains/manifest.json','utf8'));
 
 // The justice + rail wave: notaries, experts and train stations own registries, workspaces
 // and federated families. Legs pin the seeded registry browse (deterministic seed copies:
