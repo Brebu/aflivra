@@ -16,6 +16,7 @@ import ts from 'typescript';
 // e la zi — verdict ok, fără ramură declanșată) sau plic de eroare cu copia veche (relaia a
 // îmbătrânit peste TTL și accesul din worker a lovit egress-ul blocat — clasa cunoscută).
 const root=resolve(import.meta.dirname,'..'),require=createRequire(import.meta.url),live=process.argv.includes('--live'),base=process.env.AFLIVRA_VERIFY_SOURCE_BASE||'http://127.0.0.1:5173';
+const trainManifest=JSON.parse(await readFile(join(root,'public/trains/manifest.json'),'utf8'));
 const deployedArg=process.env.AFLIVRA_VERIFY_DEPLOYED_BASE,deployedBase=deployedArg===undefined?'https://aflivra.brebu.workers.dev':deployedArg;
 const todayIso=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Bucharest'}).format(new Date());
 const temp=await mkdtemp(join(tmpdir(),'aflivra-source-errors-')),sqlite=live?null:new DatabaseSync(':memory:');
@@ -1075,9 +1076,21 @@ const odeonPage=()=>new Response('<html><head><script type="application/ld+json"
     assert.equal(payload.status,'cached',label+': corpul verificat servește planificat');assert(payload.data.total>=3,label+': căutarea pe stații servește rezultate');
     const brasov=payload.data.items.find(row=>row.code===30691);assert(brasov&&/Bra[sșş]ov/.test(brasov.name),label+': căutarea cu diacritice moderne găsește stația publicată');
     const index=await (await routes.trains.GET(new Request('https://verify.test/api/trains'))).json();
-    assert.equal(index.status,'cached',label+': indicele național servește');assert.equal(index.data.total,1846,label+': indicele național de stații servit integral');assert.equal(index.data.items.length,40,label+': pagina de stații servită');
-    assert(payload.data.operators.length===9,label+': cei nouă operatori sunt publicați cu edițiile lor');
-    const boardPayload=await (await routes.trains.GET(new Request('https://verify.test/api/trains?station=30691'))).json();
+    assert.equal(index.status,'cached',label+': indicele național servește');assert.equal(index.data.total,trainManifest.counts.stations,label+': indicele național de stații servit integral');assert.equal(index.data.items.length,40,label+': pagina de stații servită');
+    assert(payload.data.operators.length===trainManifest.counts.operators,label+': operatorii verificați sunt publicați cu edițiile lor');
+    // The historical corpus test must not depend on today's calendar.
+    const boardPayload=await (await routes.trains.GET(new Request('https://verify.test/api/trains?station=30691&edition=all'))).json();
+    const expired=await (await routes.trains.GET(new Request('https://verify.test/api/trains?station=30691&date=2099-01-01'))).json();
+    assert.equal(expired.status,'cached',label+': ediția expirată rămâne citibilă');
+    assert.equal(expired.data.departures.length,0,label+': plecările expirate nu se prezintă drept actuale');
+    assert.equal(expired.data.arrivals.length,0,label+': sosirile expirate nu se prezintă drept actuale');
+    assert.equal(expired.data.editionContext.activeOperators.length,0,label+': nicio ediție valabilă în 2099');
+    const importedDate=trainManifest.fetchedAt.slice(0,10);
+    const dated=await (await routes.trains.GET(new Request('https://verify.test/api/trains?station=30691&date='+importedDate))).json();
+    const activeOperators=trainManifest.operators.filter(o=>o.status==='verified'&&o.validFrom<=importedDate.replace(/-/g,'')&&o.validTo>=importedDate.replace(/-/g,'')).map(o=>o.id);
+    assert.deepEqual(dated.data.editionContext.activeOperators,activeOperators,label+': operatorii activi la data ediției');
+    assert.deepEqual(dated.data.departures,boardPayload.data.departures.filter(row=>activeOperators.includes(row.o)),label+': selecția plecărilor respectă valabilitatea edițiilor');
+    assert.deepEqual(dated.data.arrivals,boardPayload.data.arrivals.filter(row=>activeOperators.includes(row.o)),label+': selecția sosirilor respectă valabilitatea edițiilor');
     assert.equal(boardPayload.status,'cached',label+': fișa stației servește din copie');assert(boardPayload.data.departures.length>10,label+': plecările planificate servite');assert(boardPayload.data.arrivals.length>10,label+': sosirile planificate servite');
     assert(boardPayload.data.departures.every(row=>/^\d{2}:\d{2}( \+1)?$/.test(row.tt)&&row.n&&row.o),label+': fiecare plecare are oră, tren și operator');
     assert.equal(attempts,0,label+': corpul orarului face parte din aplicație, nu se interoghează nicio sursă')}}

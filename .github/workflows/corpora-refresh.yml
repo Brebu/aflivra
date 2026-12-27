@@ -18,6 +18,15 @@ on:
         options: [all, situr, amccrs, eida, lmi]
   schedule:
     - cron: '17 3 * * *'
+  pull_request:
+    paths:
+      - '.github/workflows/corpora-refresh.yml'
+      - 'scripts/import-*-snapshot.mjs'
+      - 'scripts/lib/amccrs-source.mjs'
+      - 'scripts/run-corpus-imports.sh'
+      - 'scripts/verify-corpus-refresh.mjs'
+      - 'scripts/test-amccrs-source.mjs'
+      - 'scripts/test-corpus-imports.sh'
 
 permissions:
   contents: write
@@ -36,6 +45,8 @@ jobs:
       CORPUS_SOURCE: ${{ inputs.source || 'all' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: ${{ github.event_name != 'pull_request' }}
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -47,18 +58,13 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y poppler-utils
       - name: Branch for the refresh PR
         run: git checkout -b corpora/refresh-$(date -u +%Y-%m-%d)
-      - name: Import SITUR registries (Excel exports; header detected by content)
-        if: env.CORPUS_SOURCE == 'all' || env.CORPUS_SOURCE == 'situr'
-        run: node scripts/import-situr-snapshot.mjs
-      - name: Import AMCCRS register (nonce stays in this offline script, never the Worker)
-        if: env.CORPUS_SOURCE == 'all' || env.CORPUS_SOURCE == 'amccrs'
-        run: node scripts/import-amccrs-snapshot.mjs
-      - name: Import EIDA seismic history (per-year slices under the service limit)
-        if: env.CORPUS_SOURCE == 'all' || env.CORPUS_SOURCE == 'eida'
-        run: node scripts/import-eida-snapshot.mjs
-      - name: Import LMI 2015 Bucharest (official PDF; column anchors per audited parse)
-        if: env.CORPUS_SOURCE == 'all' || env.CORPUS_SOURCE == 'lmi'
-        run: node scripts/import-lmi-snapshot.mjs
+      - name: Test AMCCRS retry and corpus failure isolation
+        run: |
+          node --test scripts/test-amccrs-source.mjs
+          bash scripts/test-corpus-imports.sh
+      - name: Import and validate selected sources with rollback on individual failure
+        id: imports
+        run: bash scripts/run-corpus-imports.sh "$CORPUS_SOURCE"
       - name: Integrity gate — counts, honest gaps, SHA-256 proofs
         run: node scripts/verify-corpus-refresh.mjs --base-ref HEAD
       - name: Preserve validated imports for review, including a blocked PR step
@@ -86,7 +92,7 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Commit the regenerated corpora
-        if: steps.stage.outputs.changed == 'true'
+        if: steps.stage.outputs.changed == 'true' && github.event_name != 'pull_request'
         run: |
           git config user.name "aflivra-corpus-bot"
           git config user.email "corpus-bot@users.noreply.github.com"
@@ -97,13 +103,14 @@ jobs:
           Co-authored-by: opencode <noreply@anthropic.com>
           Co-authored-by: Ciprian-Alexandru-Lucian Brebu <dev@brebu.workers.dev>"
       - name: Publish the refresh branch (a same-day rerun overwrites it, never duplicates)
-        if: steps.stage.outputs.changed == 'true'
+        if: steps.stage.outputs.changed == 'true' && github.event_name != 'pull_request'
         run: |
           BRANCH="corpora/refresh-$(date -u +%Y-%m-%d)"
           git push origin "HEAD:refs/heads/$BRANCH" --force
       - name: Open (or reuse) the refresh PR
-        if: steps.stage.outputs.changed == 'true'
+        if: steps.stage.outputs.changed == 'true' && github.event_name != 'pull_request'
         env:
+          FAILED_SOURCES: ${{ steps.imports.outputs.failed_sources }}
           GH_TOKEN: ${{ secrets.CORPORA_PR_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           BRANCH="corpora/refresh-$(date -u +%Y-%m-%d)"
@@ -113,6 +120,9 @@ jobs:
           fi
           CORPORA_BODY_FILE="$RUNNER_TEMP/corpora-refresh-body.md"
           printf 'Corpusuri cerute: `%s`.\n\n' "$CORPUS_SOURCE" > "$CORPORA_BODY_FILE"
+          if [ -n "$FAILED_SOURCES" ]; then
+            printf '⚠️ Surse eșuate (snapshoturile anterioare păstrate): `%s`.\n\n' "$FAILED_SOURCES" >> "$CORPORA_BODY_FILE"
+          fi
           cat >> "$CORPORA_BODY_FILE" <<'BODY'
           Importurile selectate descarcă datele oficiale și regenerează copia statică. Sursele disponibile sunt SITUR, AMCCRS, EIDA și LMI 2015 București. SEN/POSF/TEMPO au rutele proprii în Worker.
 
@@ -123,7 +133,15 @@ jobs:
           gh pr create --title "Corpus: reîmprospătare $(date -u +%Y-%m-%d) ($CORPUS_SOURCE)" \
             --body-file "$CORPORA_BODY_FILE" --base main --head "$BRANCH"
       - name: Explain a blocked publishing step
-        if: failure() && steps.stage.outputs.changed == 'true'
+        if: github.event_name != 'pull_request' && failure() && steps.stage.outputs.changed == 'true'
         run: |
           echo 'Importurile validate sunt păstrate în artifact. Verifică eroarea pasului de publicare: politica repository-ului poate interzice crearea PR-urilor cu GITHUB_TOKEN.' >> "$GITHUB_STEP_SUMMARY"
           echo 'Activează Allow GitHub Actions to create and approve pull requests sau configurează CORPORA_PR_TOKEN cu acces la acest repository. Acest run eșuat nu certifică o actualizare în producție.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report partial refresh as failed, after validated siblings reach review
+        if: always() && steps.imports.outputs.failed_sources != ''
+        env:
+          FAILED_SOURCES: ${{ steps.imports.outputs.failed_sources }}
+        run: |
+          echo "::error::Importuri eșuate: $FAILED_SOURCES. Snapshoturile anterioare au fost păstrate; verificați pașii de validare/publicare."
+          exit 1

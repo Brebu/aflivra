@@ -1,10 +1,13 @@
 import {test, expect, type Page} from '@playwright/test';
+import {readFileSync} from 'node:fs';
+import {gunzipSync} from 'node:zlib';
+const trainManifest: {counts:{stations:number};operators:Array<{id:string;status:string;validFrom:string;validTo:string;edition:string}>}=JSON.parse(readFileSync('public/trains/manifest.json','utf8'));
 
 // The justice + rail wave: notaries, experts and train stations own registries, workspaces
 // and federated families. Legs pin the seeded registry browse (deterministic seed copies:
 // notari 3.096 · experți judiciari 8.024 · experți tehnici 1.494, ediția 23.01.2025 / 08 iunie
 // 2026), the traducători registry served live, the committed planned-timetable corpus
-// (1.846 de stații, 9 operatori, ediția 2025–2026 CFR Călători) and the federated
+// (numărul stațiilor și edițiile din manifestul verificat) and the federated
 // click-through seeds — hash tab values only through the topicSections registry.
 function collectPageErrors(page: Page): string[] {
   const errors: string[] = [];
@@ -22,7 +25,7 @@ async function openDomainTab(page: Page, domain: string, tab: string) {
   await waitForClientReady(page);
 }
 
-test.describe('Mersul trenurilor (planned timetables, 9 operators)', () => {
+test.describe('Mersul trenurilor (planned timetables)', () => {
   test('the trains tab searches stations with any diacritic spelling and opens a station board', async ({page}) => {
     // Panoul de mers e a doua încărcare grea a filei, după decodurile de registre:
     // indicele de stații + placa gz + edițiile operatorilor, la rece — buget la
@@ -39,13 +42,15 @@ test.describe('Mersul trenurilor (planned timetables, 9 operators)', () => {
     const workspace = page.locator('section.live-section');
     await expect(workspace.getByRole('heading', {level: 2, name: /Gări și mersul trenurilor/})).toBeVisible();
     await expect(workspace.locator('.record-list article .record-heading').first()).toBeVisible({timeout: 60_000});
-    await expect(workspace.getByText(/1\.846 de stații găsite/)).toBeVisible();
+    await expect(workspace.getByText(new Intl.NumberFormat('ro-RO').format(trainManifest.counts.stations)+' de stații găsite',{exact:true})).toBeVisible();
 
     // Infofer editions use legacy cedilla diacritics (Braşov); typing the modern
     // comma-below spelling must still find the station — the search fold both ways.
     await workspace.getByLabel('Caută gara sau stația de tren').fill('brașov');
     await workspace.getByLabel('Caută gara sau stația de tren').press('Enter');
-    await expect(workspace.getByText(/3 stații găsite/)).toBeVisible({timeout: 60_000});
+    const index=JSON.parse(gunzipSync(readFileSync('public/trains/stations.json.gz')).toString('utf8'));
+    const matching=index.items.filter((row:{search:string})=>row.search.includes('brasov'));
+    await expect(workspace.getByText(matching.length+' stații găsite',{exact:true})).toBeVisible({timeout: 60_000});
     const brasovRow = workspace.locator('.record-list article .record-heading', {hasText: 'Braşov'}).first();
     await expect(brasovRow).toBeVisible();
 
@@ -54,14 +59,26 @@ test.describe('Mersul trenurilor (planned timetables, 9 operators)', () => {
     // (plăcile gz + edițiile operatorilor) — bugetul filei, ca la celelalte
     // registre, nu pragul implicit de 15s.
     await expect(workspace.getByRole('heading', {level: 3, name: 'Braşov'})).toBeVisible({timeout: 60_000});
-    await expect(workspace.getByText(/\d+ de plecări planificate · \d+ de sosiri planificate/)).toBeVisible({timeout: 240_000});
+    await expect(workspace.getByText(/\d+(?: de)? plecări planificate · \d+(?: de)? sosiri planificate/)).toBeVisible({timeout: 240_000});
+    const boardStation=matching.find((row:{code:number})=>row.code===30691);
+    const board=JSON.parse(gunzipSync(readFileSync('public/trains/boards/'+String(boardStation.shard).padStart(2,'0')+'.json.gz')).toString('utf8')).stations.find((row:{code:number})=>row.code===30691);
+    const today=new Date().toISOString().slice(0,10).replace(/-/g,'');
+    const active=trainManifest.operators.filter(row=>row.status==='verified'&&row.validFrom<=today&&row.validTo>=today).map(row=>row.id);
+    const departures=board.departures.filter((row:{o:string})=>active.includes(row.o));
+    const arrivals=board.arrivals.filter((row:{o:string})=>active.includes(row.o));
     const times = workspace.locator('.facts-table tbody tr td').first();
-    await expect(times, 'prima oră a panoului').toBeVisible({timeout: 120_000});
-    await expect(times).toHaveText(/^\d{2}:\d{2}( \+1)?$/);
+    if(departures.length+arrivals.length>0){
+      await expect(times, 'prima oră a panoului').toBeVisible({timeout: 120_000});
+      await expect(times).toHaveText(/^\d{2}:\d{2}( \+1)?$/);
+    }else{
+      await expect(workspace.locator('.facts-table tbody tr')).toHaveCount(0);
+    }
     // Every operator's published edition stays visible and linkable (some private
     // operators' newest official edition is years old — surfaced honestly, not hidden).
     await workspace.getByText(/Edițiile operatorilor/).click();
-    await expect(workspace.getByText(/ediția „Mers tren - Regiotrans Brasov 2016-2017”/)).toBeVisible();
+    const regiotrans=trainManifest.operators.find(row=>row.id==='regiotrans');
+    expect(regiotrans).toBeDefined();
+    await expect(workspace.getByText('ediția „'+regiotrans!.edition+'”',{exact:false})).toBeVisible();
     expect(pageErrors).toEqual([]);
   });
 });
