@@ -1,18 +1,45 @@
-// One-time corpus import: the official Infofer "Mers tren" XML editions published on
+// Repeatable corpus refresh: the official Infofer "Mers tren" XML editions published on
 // data.gov.ro (one dataset per operator, S.C. Informatică Feroviară S.A. publisher).
-// Reads the resource lists from the verified local CKAN snapshot, downloads the latest
+// Reads fresh official CKAN resource lists, downloads the latest
 // edition of each of the 9 operators politely (sequential, small pauses), and writes the
 // planned-timetable corpus served by /api/trains: a station index plus sharded per-station
-// boards. An operator whose edition cannot be fetched or parsed is reported and skipped;
-// the corpus only ever contains verified editions.
-import {readFile,writeFile,mkdir,readdir,rm} from 'node:fs/promises';
-import {gzipSync,gunzipSync} from 'fflate';
+// boards. An unavailable operator blocks the refresh before any old corpus is deleted;
+// expired official editions remain labelled with their real validity dates.
+import {readFile,writeFile,mkdir,rm} from 'node:fs/promises';
+import {gzipSync} from 'fflate';
 import {createHash} from 'node:crypto';
 
 const here=new URL('../',import.meta.url);
-const decode=bytes=>new TextDecoder().decode(gunzipSync(bytes));
-async function readDataset(id){return JSON.parse(decode(await readFile(new URL('public/catalog/datasets/'+id+'.json.gz',here))))}
-
+const UA='Aflivra/1.0 public-data-reader';
+const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function fetchOfficial(url,maxBytes){
+ const target=new URL(url);
+ if(target.protocol!=='https:'||target.hostname!=='data.gov.ro')throw Error('Adresa nu este pe data.gov.ro.');
+ for(let attempt=1;attempt<=3;attempt++){
+  try{
+   const response=await fetch(target,{headers:{'User-Agent':UA},signal:AbortSignal.timeout(90000),redirect:'error'});
+   if(!response.ok){
+    if(response.status!==429&&response.status<500)throw Object.assign(Error('HTTP '+response.status),{permanent:true});
+    throw Error('HTTP '+response.status);
+   }
+   const declared=Number(response.headers.get('content-length')||0);
+   if(declared>maxBytes)throw Object.assign(Error('Fișierul depășește limita de bytes.'),{permanent:true});
+   const buffer=Buffer.from(await response.arrayBuffer());
+   if(buffer.length>maxBytes)throw Object.assign(Error('Fișierul depășește limita de bytes.'),{permanent:true});
+   return buffer;
+  }catch(error){
+   if(error.permanent||attempt===3)throw error;
+   await pause(2000*attempt);
+  }
+ }
+}
+async function readDataset(id){
+ const body=await fetchOfficial('https://data.gov.ro/api/3/action/package_show?id='+encodeURIComponent(id),5_000_000);
+ const payload=JSON.parse(body.toString('utf8'));
+ if(payload.success!==true||payload.result?.id!==id||!Array.isArray(payload.result.resources))throw Error('Metadate CKAN nevalide pentru '+id);
+ return payload.result;
+}
+const validYmd=value=>/^\d{8}$/.test(value)&&new Date(value.slice(0,4)+'-'+value.slice(4,6)+'-'+value.slice(6,8)+'T00:00:00Z').toISOString().slice(0,10).replace(/-/g,'')===value;
 const operators=[
  {id:'sntfc',name:'SNTFC „CFR Călători”',dataset:'c4f71dbb-de39-49b2-b697-5b60a5f299a2'},
  {id:'regio',name:'Regio Călători',dataset:'1da1018d-df38-4b5f-9667-88e4521abfb3'},
@@ -74,40 +101,34 @@ function parseMersTren(xml){
 }
 
 const results=[];
+const previous=JSON.parse(await readFile(new URL('public/trains/manifest.json',here),'utf8'));
 for(const operator of operators){
- const detail=await readDataset(operator.dataset);
- const candidates=(detail.resources||[]).map(resource=>{
-  const years=[...String(resource.name).matchAll(/(20\d{2})/g)].map(m=>Number(m[1]));
-  return {resource,end:years.length?Math.max(...years):0};
- }).filter(c=>/\.?xml/i.test(String(c.resource.format||''))&&c.end>0).sort((a,b)=>b.end-a.end);
- 
- const chosen=candidates[0];
- if(!chosen){results.push({...operator,status:'skipped',reason:'Nicio ediție XML cu an identificabil.'});continue}
- let url=String(chosen.resource.url||'');
- if(url.startsWith('http://data.gov.ro/'))url='https://data.gov.ro/'+url.slice('http://data.gov.ro/'.length);
  try{
-  if(!/^https:\/\/data\.gov\.ro\//.test(url))throw Error('Adresa ediției nu este pe data.gov.ro.');
-  // Cache each verified edition under the session dir so parse-iteration reruns never re-fetch.
-  const cachePath=new URL('ssnc-agent-orch/2026/10/06/media-expansion/probes/mers-tren-'+operator.id+'.xml',here);
-  let xml=null;
-  try{xml=new TextDecoder().decode(await readFile(cachePath))}catch{}
-  if(!xml){
-   await new Promise(r=>setTimeout(r,1200));
-   const response=await fetch(url,{headers:{'User-Agent':'Aflivra/1.0 public-data-reader'},signal:AbortSignal.timeout(90000)});
-   if(!response.ok)throw Error('HTTP '+response.status);
-   const buffer=Buffer.from(await response.arrayBuffer());
-   if(buffer.length>25_000_000)throw Error('Fișierul depășește limita de 25 MB.');
-   xml=buffer.toString('utf8');
-   try{await writeFile(cachePath,xml)}catch{}
-  }
+  const detail=await readDataset(operator.dataset);
+  const candidates=(detail.resources||[]).map(resource=>{
+   const years=[...String(resource.name).matchAll(/(20\d{2})/g)].map(m=>Number(m[1]));
+   return {resource,end:years.length?Math.max(...years):0};
+  }).filter(c=>/\bxml\b/i.test(String(c.resource.format||''))&&c.end>0)
+    .sort((a,b)=>b.end-a.end||String(b.resource.last_modified||b.resource.created||'').localeCompare(String(a.resource.last_modified||a.resource.created||'')));
+  const chosen=candidates[0];
+  if(!chosen)throw Error('Nicio ediție XML cu an identificabil.');
+  let url=String(chosen.resource.url||'');
+  if(url.startsWith('http://data.gov.ro/'))url='https://data.gov.ro/'+url.slice('http://data.gov.ro/'.length);
+  await pause(1200);
+  // Never reuse a probe cached by operator only: the resource can change each year.
+  const buffer=await fetchOfficial(url,25_000_000);
+  const xml=buffer.toString('utf8');
   const parsed=parseMersTren(xml);
-  results.push({...operator,status:'verified',edition:String(chosen.resource.name).trim(),url,bytes:xml.length,validFrom:parsed.mtAttrs.MtValabilDeLa||'',validTo:parsed.mtAttrs.MtValabilPinaLa||'',dataExport:parsed.mtAttrs.DataExport||'',trains:parsed.trains.length,stations:parsed.stations.size,parsed});
-  await writeFile(new URL('ssnc-agent-orch/2026/10/06/media-expansion/probes/mers-tren-'+operator.id+'.xml.head',here),xml.slice(0,65536));
- }catch(error){results.push({...operator,status:'skipped',reason:error.message})}
+  const validFrom=parsed.mtAttrs.MtValabilDeLa||'',validTo=parsed.mtAttrs.MtValabilPinaLa||'';
+  if(!validYmd(validFrom)||!validYmd(validTo)||validTo<validFrom)throw Error('Perioada ediției XML este nevalidă.');
+  const old=previous.operators.find(row=>row.id===operator.id&&row.status==='verified');
+  if(old&&(validTo<old.validTo||validFrom<old.validFrom))throw Error('Ediția disponibilă este mai veche decât copia verificată.');
+  results.push({...operator,status:'verified',edition:String(chosen.resource.name).trim(),url,bytes:buffer.length,validFrom,validTo,dataExport:parsed.mtAttrs.DataExport||'',trains:parsed.trains.length,stations:parsed.stations.size,parsed});
+  console.log(operator.id+': '+validFrom+'–'+validTo+', '+parsed.trains.length+' trenuri');
+ }catch(error){results.push({...operator,status:'skipped',reason:error.message});}
 }
-
 const verified=results.filter(r=>r.status==='verified');
-if(!verified.length)throw Error('Nicio ediție de mers tren nu a putut fi verificată. '+JSON.stringify(results.map(({parsed,...r})=>r)));
+if(verified.length!==operators.length)throw Error('Import incomplet; copia anterioară rămâne neschimbată. '+JSON.stringify(results.filter(r=>r.status!=='verified')));
 const operatorIds=verified.map(r=>r.id);
 const norm=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
 // Infofer station names use legacy cedilla diacritics (ş/ţ); fold both legacy and modern
@@ -179,5 +200,6 @@ const registry=JSON.parse(await readFile(new URL('public/data/snapshot-transport
 registry.items=registry.items.filter(item=>!item.path.startsWith('/trains/'));
 registry.items.push(...files);
 registry.originalBytes=registry.items.reduce((n,item)=>n+item.bytes,0);
-await writeFile(new URL('public/data/snapshot-transport.json',here),JSON.stringify(registry)+'\n');
+registry.storedBytes=registry.items.reduce((n,item)=>n+item.storedBytes,0);
+await writeFile(new URL('public/data/snapshot-transport.json',here),JSON.stringify(registry));
 console.log(JSON.stringify({stations:items.length,operators:verified.length,shards:SHARDS,files:files.length,stationsBytes:bytesStations,boardsBytes,skipped:results.filter(r=>r.status!=='verified').map(r=>({id:r.id,reason:r.reason}))}));
