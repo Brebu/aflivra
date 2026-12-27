@@ -6,7 +6,11 @@ import {execFileSync} from 'node:child_process';
 import {validateRefreshedCorpus} from './lib/corpus-integrity.mjs';
 const registry=JSON.parse(await readFile('public/data/snapshot-transport.json','utf8'));
 const results=[];
+const sourceAt=process.argv.indexOf('--source');
+const source=sourceAt>=0?process.argv[sourceAt+1]:null;
+assert(sourceAt<0||['situr','amccrs','eida','lmi'].includes(source),'Invalid corpus source');
 for(const path of ['/situr/cazare.json','/situr/alimentatie.json','/situr/agentii.json','/amccrs/buildings.json','/eida/seismic.json','/lmi/monuments-bucuresti.json']){
+ if(source&&!path.startsWith('/'+source+'/'))continue;
  const proof=registry.items.find(item=>item.path===path);assert(proof,'Missing proof for '+path);
  assert.equal(proof.file,path+'.gz');const raw=gunzipSync(await readFile('public'+proof.file)),payload=JSON.parse(raw);
  assert.equal(raw.length,proof.bytes);assert.equal(createHash('sha256').update(raw).digest('hex'),proof.sha256);
