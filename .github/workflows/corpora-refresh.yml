@@ -92,7 +92,7 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Commit the regenerated corpora
-        if: github.event_name != 'pull_request' && steps.stage.outputs.changed == 'true'
+        if: steps.stage.outputs.changed == 'true' && github.event_name != 'pull_request'
         run: |
           git config user.name "aflivra-corpus-bot"
           git config user.email "corpus-bot@users.noreply.github.com"
@@ -103,12 +103,12 @@ jobs:
           Co-authored-by: opencode <noreply@anthropic.com>
           Co-authored-by: Ciprian-Alexandru-Lucian Brebu <dev@brebu.workers.dev>"
       - name: Publish the refresh branch (a same-day rerun overwrites it, never duplicates)
-        if: github.event_name != 'pull_request' && steps.stage.outputs.changed == 'true'
+        if: steps.stage.outputs.changed == 'true' && github.event_name != 'pull_request'
         run: |
           BRANCH="corpora/refresh-$(date -u +%Y-%m-%d)"
           git push origin "HEAD:refs/heads/$BRANCH" --force
       - name: Open (or reuse) the refresh PR
-        if: github.event_name != 'pull_request' && steps.stage.outputs.changed == 'true'
+        if: steps.stage.outputs.changed == 'true' && github.event_name != 'pull_request'
         env:
           FAILED_SOURCES: ${{ steps.imports.outputs.failed_sources }}
           GH_TOKEN: ${{ secrets.CORPORA_PR_TOKEN || secrets.GITHUB_TOKEN }}

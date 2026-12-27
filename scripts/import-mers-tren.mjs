@@ -176,7 +176,8 @@ const writeSnapshot=async(path,object,compressed)=>{
  // Registry `file` mirrors the logical snapshot path (leading slash); writes land under public/.
  const rel=path.replace(/^\/trains\//,'')+(compressed?'.gz':''),file='/trains/'+rel;
  await writeFile(new URL(rel,dir),stored);
- files.push({path,file,storedBytes:stored.length,storedSha256:createHash('sha256').update(stored).digest('hex'),bytes:raw.length,sha256:createHash('sha256').update(raw).digest('hex')});
+ // Match compress-snapshots.py: only gzip-compressed snapshots enter the registry.
+ if(compressed)files.push({path,file,bytes:raw.length,sha256:createHash('sha256').update(raw).digest('hex'),storedBytes:stored.length,storedSha256:createHash('sha256').update(stored).digest('hex')});
  return raw.length;
 };
 const manifest={
@@ -199,6 +200,12 @@ for(let shard=0;shard<SHARDS;shard++){
 const registry=JSON.parse(await readFile(new URL('public/data/snapshot-transport.json',here),'utf8'));
 registry.items=registry.items.filter(item=>!item.path.startsWith('/trains/'));
 registry.items.push(...files);
+// Keep byte-for-byte canonical order with the build-time compressor.
+registry.items.sort((a,b)=>{
+ const ap=a.path.split('/'),bp=b.path.split('/');
+ for(let j=0;j<Math.min(ap.length,bp.length);j++){if(ap[j]<bp[j])return -1;if(ap[j]>bp[j])return 1;}
+ return ap.length-bp.length;
+});
 registry.originalBytes=registry.items.reduce((n,item)=>n+item.bytes,0);
 registry.storedBytes=registry.items.reduce((n,item)=>n+item.storedBytes,0);
 await writeFile(new URL('public/data/snapshot-transport.json',here),JSON.stringify(registry));

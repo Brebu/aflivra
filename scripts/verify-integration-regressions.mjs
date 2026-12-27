@@ -87,6 +87,8 @@ await group('workflow — N01 corpora-refresh real dirs, staged diff, changed ga
  assert.match(yml,/changed=false/);assert.match(yml,/changed=true/),'the stage step must publish a changed output';
  const gated=(yml.match(/if: steps\.\w+\.outputs\.changed == 'true'/g)||[]).length;
  assert.ok(gated>=3,'commit, publish and PR steps must all gate on the staged-changed output (found '+gated+')');
+ const dryRunGates=(yml.match(/if: steps\.stage\.outputs\.changed == 'true' && github\.event_name != 'pull_request'/g)||[]).length;
+ assert.equal(dryRunGates,3,'PR dry runs must not commit, publish, or open a data PR');
  assert.doesNotMatch(yml,/public\/data\/(?:situr|amccrs|eida|lmi)\b/,'the pathspec that fails with exit 128 must be gone');
  assert.match(yml,/git push origin/,'the branch must be published explicitly before the PR step');
  assert.match(yml,/gh pr list --head "\$BRANCH"/,'a rerun must reuse the open PR instead of duplicating it');
