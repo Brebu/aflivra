@@ -6,10 +6,7 @@
 // lifetime is unknown and it stays in this offline script, never in the Worker.
 // Run from the repo root: node scripts/import-amccrs-snapshot.mjs
 import {writeSnapshotIfChanged,registerPrefix} from './snapshot-register.mjs';
-
-const UA='Aflivra-Integration-Evaluation/1.0';
-const PAGE_URL='https://amccrs-pmb.ro/lista-imobile-2/';
-const fetchWith=async url=>{const response=await fetch(url,{headers:{'User-Agent':UA},signal:AbortSignal.timeout(60000)});if(!response.ok)throw Error('HTTP '+response.status+' de la '+url);return response};
+import {fetchAmccrsRegister,PAGE_URL} from './lib/amccrs-source.mjs';
 
 const roDateFromText=text=>{const m=/(\d{1,2})\.(\d{1,2})\.(\d{4})/.exec(String(text));return m?m[3]+'-'+m[2].padStart(2,'0')+'-'+m[1].padStart(2,'0'):null};
 
@@ -37,16 +34,8 @@ const normalizeClass=raw=>{
  return 'neclasificabila';
 };
 
-const page=await fetchWith(PAGE_URL);
-const html=await page.text();
-const nonce=/"ninja_table_public_nonce"\s*:\s*"([0-9a-f]+)"/.exec(html)?.[1]||/ninja_table_public_nonce['"]?\s*[:=]\s*['"]([0-9a-f]+)/.exec(html)?.[1];
-const tableId=/"table_id"\s*:\s*"?(\d+)"?/.exec(html)?.[1];
-if(!nonce||!tableId)throw Error('Configurația Ninja Tables (nonce/tabel) nu a putut fi extrasă din pagina curentă.');
+const {html,raw}=await fetchAmccrsRegister();
 const pageUpdated=roDateFromText(/actualiza\w*[^<>\n]{0,60}/i.exec(html)?.[0]||'');
-
-const dataResponse=await fetchWith('https://amccrs-pmb.ro/wp-admin/admin-ajax.php?action=wp_ajax_ninja_tables_public_action&table_id='+tableId+'&target_action=get-all-data&default_sorting=old_first&skip_rows=0&limit_rows=-1&ninja_table_public_nonce='+nonce);
-const raw=JSON.parse(await dataResponse.text());
-if(!Array.isArray(raw)||!raw.length)throw Error('Răspunsul Ninja Tables nu conține înregistrări.');
 const fetchedAt=new Date().toISOString();
 const rows=raw.map(entry=>{
  const v=entry.value||{};
